@@ -110,6 +110,18 @@ jobs:
   bmaas-netris-run:
     needs: plan
     if: contains(needs.plan.outputs.suites, '"bmaas-netris"')
+    # One BMaaS Netris lab at a time, across every entry point that can start
+    # one (the same group name in each caller). The schedule spaces this suite's
+    # runs 2h24 apart so two of them never hold two metal boxes at once, and
+    # run 49100682512 showed a second same-suite lab (the 10:16 PR run) while
+    # its own BGP never came up. Never cancel a lab, and keep the whole queue:
+    # default concurrency keeps only one pending job, so a third would replace
+    # the second. BMaaS and VMaaS stay in separate groups so the merge queue
+    # still runs the two suites in parallel, as before.
+    concurrency:
+      group: e2e-netris-lab-bmaas
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       pull-requests: read
@@ -131,11 +143,21 @@ jobs:
           RESULT: ${{ needs['bmaas-netris-run'].result }}
         run: |
           echo "bmaas-netris ended: ${RESULT}"
+          # Only success passes: a cancelled called workflow can leave only
+          # this job for suite_progress to read, and a green reporter would
+          # then pass a suite that ran nothing.
           [ "${RESULT}" = success ]
 
   vmaas-netris-run:
     needs: plan
     if: contains(needs.plan.outputs.suites, '"vmaas-netris"')
+    # See the concurrency comment on bmaas-netris-run: the vmaas-netris suite
+    # has its own group, so this suite's labs never overlap each other while a
+    # BMaaS lab can still run next to it.
+    concurrency:
+      group: e2e-netris-lab-vmaas
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       pull-requests: read
@@ -157,6 +179,7 @@ jobs:
           RESULT: ${{ needs['vmaas-netris-run'].result }}
         run: |
           echo "vmaas-netris ended: ${RESULT}"
+          # Only success passes: see bmaas-netris above.
           [ "${RESULT}" = success ]
 
   # One job that looks after the queue entry: it watches the suites and the other required checks of the commit (the

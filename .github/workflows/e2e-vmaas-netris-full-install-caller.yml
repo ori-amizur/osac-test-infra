@@ -103,6 +103,10 @@ jobs:
     if: >-
       github.event_name != 'pull_request_target'
       || github.event.label.name == 'e2e-vmaas-netris'
+    concurrency:
+      group: e2e-netris-lab-vmaas
+      cancel-in-progress: false
+      queue: max
     uses: ./.github/workflows/e2e-vmaas-netris-full-install.yml
     with:
       instance-type: ${{ inputs.instance-type || 'c5n.metal' }}

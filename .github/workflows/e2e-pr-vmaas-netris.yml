@@ -66,6 +66,10 @@ jobs:
 
   vmaas-netris:
     needs: verify
+    concurrency:
+      group: e2e-netris-lab-vmaas
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       pull-requests: read

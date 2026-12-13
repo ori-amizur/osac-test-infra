@@ -104,3 +104,25 @@ paths:
     ignore:
       # Match the existing CI Large queue until actionlint supports this key.
       - 'unexpected key "queue" for "concurrency" section'
+  # The Netris lab group uses concurrency.queue (supported by GitHub Actions
+  # since 2026-05-07, still missing from the pinned actionlint schema):
+  # https://github.blog/changelog/2026-05-07-github-actions-concurrency-groups-now-allow-larger-queues/.
+  # Drop these five entries when actionlint's schema catches up.
+  .github/workflows/e2e-queue.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/e2e-bmaas-netris-full-install-caller.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/e2e-vmaas-netris-full-install-caller.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/e2e-pr-bmaas-netris.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/e2e-pr-vmaas-netris.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/e2e-pr-stretched-netris.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

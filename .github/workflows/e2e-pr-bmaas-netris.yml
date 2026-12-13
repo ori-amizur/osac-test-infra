@@ -46,6 +46,10 @@ jobs:
 
   bmaas-netris:
     needs: verify
+    concurrency:
+      group: e2e-netris-lab-bmaas
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       pull-requests: read

@@ -86,6 +86,10 @@ jobs:
     if: >-
       github.event_name != 'pull_request_target'
       || github.event.label.name == 'e2e-bmaas-netris'
+    concurrency:
+      group: e2e-netris-lab-bmaas
+      cancel-in-progress: false
+      queue: max
     uses: ./.github/workflows/e2e-bmaas-netris-full-install.yml
     with:
       deploy-suite: bmaas
