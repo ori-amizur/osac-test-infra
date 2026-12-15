@@ -567,14 +567,15 @@
           - _vmaas_k8s_manager.metadata.labels['osac.openshift.io/network-k8s-manager'] == 'true'
           - _vmaas_k8s_manager.data.name == 'cudn_evpn'
           - _vmaas_k8s_manager.immutable | default(false) | bool
-          - _vmaas_fabric_manager.data.capabilities | default('') == 'eastWestEthernet,security_group_icmp'
+          - "'eastWestEthernet' in (_vmaas_fabric_manager.data.capabilities | default('') | split(',') | map('trim') | list)"
+          - "'security_group_icmp' in (_vmaas_fabric_manager.data.capabilities | default('') | split(',') | map('trim') | list)"
           - "'capabilities' not in _vmaas_k8s_manager.data"
         fail_msg: >-
           VMaaS requires an Established ComputeInstance CRD and the immutable
           installer-rendered Netris (ansible_role osac.templates.netris,
-          network_types containing evpn, capabilities
-          eastWestEthernet,security_group_icmp) and cudn_evpn (no capabilities
-          key) manager ConfigMaps in namespace {{ osac_namespace }}. An
+          network_types containing evpn, capabilities containing
+          eastWestEthernet and security_group_icmp) and cudn_evpn (no
+          capabilities key) manager ConfigMaps in namespace {{ osac_namespace }}. An
           existing lab needs the immutable osac-network-fabric-manager-netris
           ConfigMap deleted before a helm upgrade changes its data.
 
