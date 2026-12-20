@@ -1,0 +1,63 @@
+---
+# The CaaS Netris suite of a test-infra pull request, started as its own run by
+# the decision in e2e-pr.yml. The policy maps `caas-netris` to this workflow.
+# Its run name and deepest job id must keep that suite id so osac-ci can track
+# this run and publish the result on the matching check line.
+name: E2E CaaS Netris PR suite
+run-name: "E2E suite · caas-netris · #${{ inputs.pr-number }} · ${{ inputs.sha }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: The repository that holds the commit (a fork for a fork pull request), owner/name
+        required: true
+        type: string
+      sha:
+        description: The head commit to test
+        required: true
+        type: string
+      pr-number:
+        description: The pull request number
+        required: true
+        type: string
+      fork-pr-author:
+        description: Ignored (read from the pull request)
+        required: false
+        type: string
+        default: ""
+      fork-pr-author-association:
+        description: Ignored (read from the pull request)
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  verify:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: osac-project/osac-ci/.github/workflows/suite-inputs.yml@e26fd8d066c1d734fa1ca40bf3b544b8a4a45fde  # v1.3.19
+    with:
+      repo: ${{ inputs.repo }}
+      sha: ${{ inputs.sha }}
+      pr-number: ${{ inputs.pr-number }}
+
+  caas-netris:
+    needs: verify
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/e2e-caas-netris-full-install.yml
+    with:
+      deploy-suite: caas
+      test-infra-repository: ${{ inputs.repo }}
+      test-infra-ref: ${{ inputs.sha }}
+      test-infra-sha: ${{ inputs.sha }}
+      pr-repository: ${{ inputs.repo }}
+      pr-sha: ${{ inputs.sha }}
+      fork-pr-author-association: ${{ needs.verify.outputs.fork-association }}
+      fork-pr-author: ${{ needs.verify.outputs.fork-author }}
+      pr-number: ${{ inputs.pr-number }}

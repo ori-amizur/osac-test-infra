@@ -146,7 +146,7 @@ the root `make e2e` does not wire up.
 | `bmaas` | `tests/e2e/networking/bmaas/` | `bmaas` only: its `PROTOCOL_ICMP` rules are rejected with cudn_evpn |
 | `bmaas-sanity` | `tests/e2e/bmaas/sanity/` | `bmaas` |
 | `stretched` | `tests/e2e/networking/stretched/` | `full` |
-| `full` | `tests/e2e/` minus `networking/vmaas` and `networking/bmaas`, serial | `full` |
+| `full` | `tests/e2e/` minus `networking/vmaas`, `networking/bmaas`, and `networking/caas`, serial | `full` |
 | `caas` | `tests/e2e/caas/` | `caas`, `full` |
 
 `maas`, `caas_networking`, `maas_networking`, `storage`, `metering` and
@@ -167,6 +167,7 @@ The PR E2E commands use the same split:
 |---|---|---|---|---|
 | `/test vmaas-netris` | `vmaas` | `vmaas` | `vmaas-ci` | `E2E / VMaaS Netris Full Install` |
 | `/test bmaas-netris` | `bmaas` | `bmaas` | `bmaas-ci` | `E2E / BMaaS Netris Full Install` |
+| `/test caas-netris` | `caas` | `caas_networking` | `caas-ci` | `E2E / CaaS Netris Full Install` (manual-only) |
 
 ## Make variables
 

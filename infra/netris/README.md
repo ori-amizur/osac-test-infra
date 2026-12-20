@@ -228,7 +228,7 @@ The test-suite targets are:
 | `vmaas` | `test-vmaas` | `tests/e2e/networking/vmaas/test_vmaas_networking.py`, then its billing files |
 | `bmaas` | `test-bmaas` | `tests/e2e/networking/bmaas/` |
 | `bmaas-sanity` | `test-bmaas-sanity` | `tests/e2e/bmaas/sanity/` |
-| `full` | `test-full` | `tests/e2e/` minus `networking/vmaas` and `networking/bmaas`, serial |
+| `full` | `test-full` | `tests/e2e/` minus `networking/vmaas`, `networking/bmaas`, and `networking/caas`, serial |
 | `stretched` | `test-stretched` | `tests/e2e/networking/stretched/` |
 
 The PR E2E commands use the same split:
@@ -238,9 +238,11 @@ The PR E2E commands use the same split:
 | `/test vmaas-netris` | `vmaas` | `vmaas` | `vmaas-ci` | `E2E / VMaaS Netris Full Install` |
 | `/test bmaas-netris` | `bmaas` | `bmaas` | `bmaas-ci` | `E2E / BMaaS Netris Full Install` |
 | `/test bmaas-sanity-netris` | `bmaas` | `bmaas-sanity` | `bmaas-ci` | `E2E / BMaaS Sanity Netris Full Install` |
+| `/test caas-netris` | `caas` | `caas_networking` | `caas-ci` | `E2E / CaaS Netris Full Install` (manual-only) |
 | `/test netris-vast` | `vmaas` | `vmaas` | `vmaas-ci` | `E2E / Netris VAST Full Install` |
 
-`netris-vast` is manual-only in the policy (checkbox or `/test netris-vast`) and also runs twice a day from `e2e-vmaas-netris-vast-caller.yml` (06:12 and 18:12 UTC); no pull request runs it automatically.
+`netris-vast` and `caas-netris` are manual-only in the policy (checkbox or `/test <suite>`); no pull request runs them
+automatically. `netris-vast` also runs twice a day from `e2e-vmaas-netris-vast-caller.yml` (06:12 and 18:12 UTC).
 
 `bmaas-sanity-netris` is manual-only in the policy (checkbox or `/test bmaas-sanity-netris`) and never blocks a pull request; it also runs nightly at 03:12 UTC from `e2e-bmaas-sanity-netris-full-install-caller.yml`.
 
@@ -387,9 +389,10 @@ against the `full-ci` deployment and overlay.
 `setup-full` runs `setup-caas`, `setup-bmaas`, and `setup-vmaas`. `TEST_SUITE=full`
 runs `tests/e2e/` serially. It ignores `tests/e2e/networking/vmaas` (one ordered
 module) and `tests/e2e/networking/bmaas` (its `PROTOCOL_ICMP` rules are rejected
-with cudn_evpn), includes the shared-subnet stretched test, and deselects the
-cases listed in `FULL_TEST_FILTER` of the root Makefile, among them the
-ExternalIP tests that need a separately provisioned return path.
+with cudn_evpn), and `tests/e2e/networking/caas` (the dedicated CaaS Netris
+suite), includes the shared-subnet stretched test, and deselects the cases
+listed in `FULL_TEST_FILTER` of the root Makefile, among them the ExternalIP
+tests that need a separately provisioned return path.
 
 ### VMaaS with the Netris Fabric Manager
 
@@ -455,6 +458,12 @@ The focused BMaaS Netris networking invocation is:
 
 `DEPLOY_SUITE=bmaas` (profile `bmaas-ci`, `k8sManager: ""`) runs `tests/e2e/networking/bmaas` by directory. The standard BMaaS suite does not select that directory; it runs as its own `bmaas-sanity` test suite (`/test bmaas-sanity-netris`) against the same deployment. The networking directory is valid only with `DEPLOY_SUITE=bmaas`: its `PROTOCOL_ICMP` rules are rejected with cudn_evpn.
 
+The focused CaaS Netris networking invocation is:
+
+`make e2e INFRA=netris DEPLOY_SUITE=caas TEST_SUITE=caas_networking EXTRA_VARS="$IMG"`
+
+It runs `tests/e2e/networking/caas`, which creates a tenant network and a BMaaS-backed CaaS cluster on it.
+
 The stretched VMaaS↔BMaaS Netris invocation is:
 
 ```bash
@@ -469,7 +478,7 @@ The full-profile invocation is:
 make e2e INFRA=netris DEPLOY_SUITE=full EXTRA_VARS="$IMG"
 ```
 
-`DEPLOY_SUITE=full` uses the `full-ci` OSAC profile and configures the same h00 underlay and CUDN EVPN prerequisites. `setup-full` prepares BMaaS-backed CaaS prerequisites, reapplies BMaaS defaults, then runs the VMaaS prerequisite check. `test-full` runs the serial OSAC mono-repo E2E set with its configured exclusions; it ignores `tests/e2e/networking/vmaas` (an ordered module) and `tests/e2e/networking/bmaas` (its `PROTOCOL_ICMP` rules are rejected with cudn_evpn) and includes the shared-subnet stretched test. The Netris PR workflows expose `bmaas-netris` and `vmaas-netris`; the stretched suite runs only by hand.
+`DEPLOY_SUITE=full` uses the `full-ci` OSAC profile and configures the same h00 underlay and CUDN EVPN prerequisites. `setup-full` prepares BMaaS-backed CaaS prerequisites, reapplies BMaaS defaults, then runs the VMaaS prerequisite check. `test-full` runs the serial OSAC mono-repo E2E set with its configured exclusions; it ignores `tests/e2e/networking/vmaas` (an ordered module) and `tests/e2e/networking/bmaas` (its `PROTOCOL_ICMP` rules are rejected with cudn_evpn) and includes the shared-subnet stretched test. The Netris PR workflows expose `bmaas-netris`, `vmaas-netris`, and the manual-only `caas-netris`; the stretched suite runs only by hand. The CaaS networking tests are also excluded from `test-full`; they run in the dedicated `caas-netris` suite.
 
 Suite fixtures create their own tenant `VirtualNetwork`, `Subnet`, `SecurityGroup`, and `ExternalIPPool` resources. Lab setup owns the cluster/fabric prerequisites and must not pre-create fixture-owned tenant resources. PodNetwork route advertisements support shared-subnet VMaaS/BMaaS traffic. Only the out-of-job `external_ip/` and `references/` tests of older osac checkouts require a separately provisioned and acknowledged route/return path for `172.27.0.0/16`; enable `ocp_vmaas_external_ip_tests_enabled` only after verifying that path. The NAT and ExternalIP tests of the main module and the billing files use the routed `198.51.100.24/29` pool and do not.
 

@@ -1,9 +1,10 @@
 # On-Demand EC2 Ephemeral Runner: One-Time Setup
 
 Setup guide for the on-demand EC2 bare-metal e2e flow. This document covers
-only the one-time, human-driven setup steps needed before either suite-specific
-Netris caller (`e2e-bmaas-netris-full-install-caller.yml` or
-`e2e-vmaas-netris-full-install-caller.yml`) can be dispatched -- everything
+only the one-time, human-driven setup steps needed before a suite-specific
+Netris caller (`e2e-bmaas-netris-full-install-caller.yml`,
+`e2e-vmaas-netris-full-install-caller.yml`, or
+`e2e-caas-netris-full-install-caller.yml`) can be dispatched -- everything
 else happens automatically per run. The underlying provisioning
 (`ec2-runner-provision.yml`/`ec2-runner-teardown.yml`) is generic and shared
 across suites; only the suite-specific workflow (its `test` job) differs
@@ -228,13 +229,17 @@ From the GitHub Actions UI, dispatch **E2E BMaaS Netris Full Install** to run
 `DEPLOY_SUITE=bmaas`, which derives the `bmaas-ci` profile and selects
 `tests/e2e/networking/bmaas/`, or **E2E VMaaS Netris Full Install** to run
 `DEPLOY_SUITE=vmaas`, which derives the `vmaas-ci` profile and selects
-`tests/e2e/networking/vmaas/`. The same workflows
-can be triggered by their matching PR labels and nightly schedules.
-`instance-type` (default `c5n.metal`) and `aws-region` (default `us-east-1`)
-can optionally be overridden -- neither is sensitive. For a PR run, set
-`osac-repo` and `osac-branch` to the PR repository and immutable head SHA/ref
-so the workflow deploys and tests that source. Supply `components` JSON for
-the OSAC component images that should be built from that same ref. AWS
+`tests/e2e/networking/vmaas/`. Dispatch **E2E CaaS Netris Full Install** to run
+`DEPLOY_SUITE=caas TEST_SUITE=caas_networking`, which derives the `caas-ci`
+profile and selects `tests/e2e/networking/caas/`. The BMaaS and VMaaS
+workflows can also be triggered by their matching PR labels and nightly
+schedules; CaaS Netris is manual-only.
+`aws-region` (default `us-east-1`) can optionally be overridden for all three
+workflows. BMaaS and VMaaS also allow an `instance-type` override; CaaS Netris
+currently offers only `c5n.metal`. Neither setting is sensitive. For a PR run,
+set `osac-repo` and `osac-branch` to the PR repository and immutable head
+SHA/ref so the workflow deploys and tests that source. Supply `components`
+JSON for the OSAC component images that should be built from that same ref. AWS
 credentials, GitHub App credentials, AMI/subnet/security group, Netris license, pull
 secret, and AAP license are fetched from Vault automatically.
 

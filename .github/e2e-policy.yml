@@ -29,6 +29,14 @@ jobs:
     suite: caas
     workflow: e2e-pr-caas.yml  # a run of its own, started by the decision
     filters_any: [e2e-code]
+  # CaaS on Netris is opt-in until the new suite has stable lab runs.
+  e2e-caas-netris:
+    kind: e2e
+    check: "E2E / CaaS Netris Full Install"
+    suite: caas-netris
+    workflow: e2e-pr-caas-netris.yml  # a run of its own, started by the decision
+    filters: [netris-infra]
+    manual_only: true
   e2e-bmaas:
     kind: e2e
     check: "E2E / BMaaS Full Install"

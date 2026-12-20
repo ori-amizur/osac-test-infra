@@ -1,0 +1,709 @@
+---
+name: E2E CaaS Netris Full Install
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      deploy-suite:
+        description: "Deployment scenario to provision"
+        required: false
+        type: string
+        default: "caas"
+      instance-type:
+        description: "EC2 instance type"
+        required: false
+        type: string
+        default: "c5n.metal"
+      aws-region:
+        description: "AWS region to launch into"
+        required: false
+        type: string
+        default: "us-east-1"
+      orchestrator-runner-label:
+        description: "Self-hosted runner label for the orchestrator"
+        required: false
+        type: string
+        default: "osac-ci-orchestrator"
+      tooling-check-cmds:
+        description: "Semicolon-separated commands to run/verify on the box before JIT registration."
+        required: false
+        type: string
+        default: "dnf install -y ansible-core python3-pip make podman; /usr/bin/python3 -m pip install --ignore-installed ansible; command -v ansible-playbook; command -v make; command -v podman"
+      osac-repo:
+        description: "Override osac mono-repo git URI -- empty means upstream"
+        required: false
+        type: string
+        default: ""
+      osac-branch:
+        description: "Branch, tag, or commit of the osac mono-repo to clone -- empty means main"
+        required: false
+        type: string
+        default: ""
+      components:
+        description: >-
+          JSON array of additional components to build from source on the EC2
+          box and load onto the SNO node. Fulfillment Service, OSAC Operator,
+          Bare-metal Fulfillment Operator, and the AAP execution environment
+          are always built from the exact OSAC commit used to build the CLI.
+          The AAP execution environment image is applied to both AAP image
+          values. Each additional entry supports repo, ref, containerfile,
+          imageKey (Helm value path), optional buildType ("ansible-builder"),
+          and optional context (build context directory relative to repo root;
+          defaults to the containerfile's parent directory). Empty array
+          (default) builds only the mandatory OSAC images.
+        required: false
+        type: string
+        default: "[]"
+      test-infra-repository:
+        description: "Repository to checkout for actions and scripts (for cross-repo calls)"
+        required: false
+        type: string
+        default: ""
+      test-infra-ref:
+        description: "Branch, tag, or commit of the test-infra repository to checkout"
+        required: false
+        type: string
+        default: ""
+      test-infra-sha:
+        description: "Exact commit SHA of the test-infra repository to checkout"
+        required: false
+        type: string
+        default: ""
+      pr-repository:
+        description: "Repository containing the expected PR head"
+        required: false
+        type: string
+        default: ""
+      pr-ref:
+        description: "Expected PR head branch/ref"
+        required: false
+        type: string
+        default: ""
+      pr-sha:
+        description: "Expected immutable PR head SHA"
+        required: false
+        type: string
+        default: ""
+      fork-pr-author-association:
+        description: "PR author_association from the caller"
+        required: false
+        type: string
+        default: ""
+      fork-pr-author:
+        description: "GitHub login of the PR author (for fork PR org membership check)"
+        required: false
+        type: string
+        default: ""
+      pr-number:
+        description: "PR number (for label-based authorization check)"
+        required: false
+        type: string
+        default: ""
+      notify-on-failure:
+        description: "Post a Slack alert when the run fails or is cancelled (set by the scheduled callers)"
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      result:
+        description: "Overall result: PASSED or FAILED"
+        value: ${{ jobs.summarize.outputs.result }}
+
+jobs:
+  authorize:
+    runs-on: ${{ inputs.orchestrator-runner-label }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Validate pull request metadata
+        if: (inputs.pr-number == '' && inputs.pr-sha != '') || (inputs.pr-number != '' && inputs.pr-sha == '')
+        shell: bash
+        run: |
+          echo "::error::pr-number and pr-sha must be supplied together."
+          exit 1
+
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      - name: Validate and bootstrap
+        id: setup
+        uses: ./.github/actions/validate-and-bootstrap
+        with:
+          test-suite: ec2-runner
+          run-id: ${{ github.run_id }}
+
+      - name: Authorize fork PR
+        if: inputs.fork-pr-author-association != ''
+        uses: ./.github/actions/authorize-fork-pr
+        with:
+          role-id: ${{ steps.setup.outputs.role-id }}
+          secret-id: ${{ steps.setup.outputs.secret-id }}
+          fork-pr-author: ${{ inputs.fork-pr-author }}
+          pr-number: ${{ inputs.pr-number }}
+
+      - name: Validate pull request revision
+        if: inputs.pr-number != '' && inputs.pr-sha != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          EXPECTED_SHA: ${{ inputs.pr-sha }}
+          EXPECTED_REF: ${{ inputs.pr-ref }}
+          EXPECTED_REPOSITORY: ${{ inputs.pr-repository }}
+        run: |
+          set -euo pipefail
+          pr_json=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+          actual_sha=$(jq -r '.head.sha' <<<"${pr_json}")
+          actual_ref=$(jq -r '.head.ref' <<<"${pr_json}")
+          actual_repository=$(jq -r '.head.repo.full_name' <<<"${pr_json}")
+          [[ "${actual_sha}" == "${EXPECTED_SHA}" ]] || {
+            echo "::error::PR head SHA changed; refusing to provision."
+            exit 1
+          }
+          [[ -z "${EXPECTED_REPOSITORY}" || "${actual_repository}" == "${EXPECTED_REPOSITORY}" ]] || {
+            echo "::error::PR head repository changed; refusing to provision."
+            exit 1
+          }
+          [[ -z "${EXPECTED_REF}" || "${actual_ref}" == "${EXPECTED_REF}" ]] || {
+            echo "::error::PR head ref changed; refusing to provision."
+            exit 1
+          }
+
+  provision:
+    needs: authorize
+    uses: ./.github/workflows/ec2-runner-provision.yml
+    permissions:
+      contents: read
+    with:
+      run-key: caas-netris  # one runner name per suite
+      instance-type: ${{ inputs.instance-type }}
+      aws-region: ${{ inputs.aws-region }}
+      orchestrator-runner-label: ${{ inputs.orchestrator-runner-label }}
+      tooling-check-cmds: ${{ inputs.tooling-check-cmds }}
+      test-infra-repository: ${{ inputs.test-infra-repository }}
+      test-infra-ref: ${{ inputs.test-infra-ref }}
+      test-infra-sha: ${{ inputs.test-infra-sha }}
+
+  push-secrets:
+    needs: provision
+    runs-on: ${{ inputs.orchestrator-runner-label }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      KNOWN_HOSTS_FILE: /tmp/osac-ec2-known-hosts-${{ github.run_id }}-caas-netris-${{ github.run_attempt }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: ${{ inputs.test-infra-repository || job.workflow_repository }}
+          ref: ${{ inputs.test-infra-sha || inputs.test-infra-ref || ((inputs.test-infra-repository == '' || inputs.test-infra-repository == job.workflow_repository) && job.workflow_sha || '') }}
+          persist-credentials: false
+
+      - name: Validate and bootstrap
+        id: setup
+        uses: ./.github/actions/validate-and-bootstrap
+        with:
+          test-suite: ec2-runner
+          run-id: ${{ github.run_id }}
+
+      - name: Fetch pull secret and AAP license from Vault
+        id: vault-secrets
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4
+        with:
+          url: http://127.0.0.1:8200
+          method: approle
+          roleId: ${{ steps.setup.outputs.role-id }}
+          secretId: ${{ steps.setup.outputs.secret-id }}
+          exportEnv: false
+          secrets: |
+            secret/data/osac/e2e/pull-secret dockerconfigjson | PULL_SECRET ;
+            secret/data/osac/e2e/aap-license license | AAP_LICENSE ;
+            secret/data/osac/e2e/quay-io-osac-ci-bot-account user | QUAY_USER ;
+            secret/data/osac/e2e/quay-io-osac-ci-bot-account password | QUAY_PASSWORD
+
+      - name: Write pull secret and AAP license to temp files
+        shell: bash
+        env:
+          PULL_SECRET: ${{ steps.vault-secrets.outputs.PULL_SECRET }}
+          AAP_LICENSE: ${{ steps.vault-secrets.outputs.AAP_LICENSE }}
+          QUAY_USER: ${{ steps.vault-secrets.outputs.QUAY_USER }}
+          QUAY_PASSWORD: ${{ steps.vault-secrets.outputs.QUAY_PASSWORD }}
+        run: |
+          jq -s \
+            '.[0].auths * {"quay.io/osac-project": {"auth": ((env.QUAY_USER + ":" + env.QUAY_PASSWORD) | @base64)}} | {auths: .}' \
+            <(printf '%s' "${PULL_SECRET}") \
+            > "$RUNNER_TEMP/pull-secret.json"
+          chmod 600 "$RUNNER_TEMP/pull-secret.json"
+          printf '%s' "${AAP_LICENSE}" | base64 -d > "$RUNNER_TEMP/aap-license.zip"
+          chmod 600 "$RUNNER_TEMP/aap-license.zip"
+
+      - name: Fetch Netris license
+        id: netris-license
+        uses: ./.github/actions/fetch-netris-license
+        with:
+          role-id: ${{ steps.setup.outputs.role-id }}
+          secret-id: ${{ steps.setup.outputs.secret-id }}
+
+      # The Netris lab's OCP SNO deploy runs the configure-dns role, which
+      # needs Route 53 credentials for the shared hosted zone.
+      - name: Fetch Route 53 credentials
+        id: route53-creds
+        uses: ./.github/actions/fetch-route53-creds
+        with:
+          role-id: ${{ steps.setup.outputs.role-id }}
+          secret-id: ${{ steps.setup.outputs.secret-id }}
+
+      # Not an externally issued credential -- netris-lab assigns this
+      # straight into its own freshly-deployed controller's DB on creation
+      # (see roles/k3s_controller/tasks/password_fix.yml), so there's
+      # nothing to fetch from Vault and no reason to reuse the same value
+      # run over run.
+      - name: Generate Netris controller password
+        id: netris-password
+        shell: bash
+        run: |
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::${password}"
+          echo "NETRIS_PASSWORD=${password}" >> "$GITHUB_OUTPUT"
+
+      - name: Push Netris secrets to ephemeral box
+        shell: bash
+        env:
+          SSH_USER: ${{ needs.provision.outputs.ssh-user }}
+          PUBLIC_IP: ${{ needs.provision.outputs.public-ip }}
+          NETRIS_LICENSE: ${{ steps.netris-license.outputs.NETRIS_LICENSE }}
+          NETRIS_PASSWORD: ${{ steps.netris-password.outputs.NETRIS_PASSWORD }}
+          QUAY_USERNAME: ${{ steps.vault-secrets.outputs.QUAY_USER }}
+          QUAY_PASSWORD: ${{ steps.vault-secrets.outputs.QUAY_PASSWORD }}
+          AAP_LICENSE_ZIP_PATH: ${{ runner.temp }}/aap-license.zip
+          PULL_SECRET_JSON_PATH: ${{ runner.temp }}/pull-secret.json
+          LAB_NAME: ci-${{ github.run_id }}-caas  # one lab per suite: two labs of one name collide in DNS
+        run: |
+          export SSH_KEY_PATH="${HOME}/.ssh/osac_ec2_orchestrator"
+          ./scripts/ec2-runner/push-netris-secrets.sh
+
+      - name: Push Route53 credentials to ephemeral box
+        shell: bash
+        env:
+          SSH_USER: ${{ needs.provision.outputs.ssh-user }}
+          PUBLIC_IP: ${{ needs.provision.outputs.public-ip }}
+          ROUTE53_AWS_ACCESS_KEY_ID: ${{ steps.route53-creds.outputs.ROUTE53_AWS_ACCESS_KEY_ID }}
+          ROUTE53_AWS_SECRET_ACCESS_KEY: ${{ steps.route53-creds.outputs.ROUTE53_AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ inputs.aws-region }}
+        run: |
+          export SSH_KEY_PATH="${HOME}/.ssh/osac_ec2_orchestrator"
+          ./scripts/ec2-runner/push-route53-secrets.sh
+
+  e2e:
+    needs: [provision, push-secrets]
+    runs-on: >-
+      ${{ endsWith(needs.provision.outputs.runner-label, format('-{0}', github.run_attempt))
+          && needs.provision.outputs.runner-label
+          || inputs.orchestrator-runner-label }}
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    env:
+      ANSIBLE_LOG_PATH: ${{ github.workspace }}/infra/netris/logs/lab/ansible.log
+    outputs:
+      result: ${{ steps.test.outcome == 'success' && 'PASSED' || 'FAILED' }}
+    steps:
+      - name: Refuse a stale failed-jobs retry
+        if: ${{ !endsWith(needs.provision.outputs.runner-label, format('-{0}', github.run_attempt)) }}
+        run: |
+          echo "::error::'Re-run failed jobs' re-ran only this job; the suite's ephemeral lab was provisioned in an earlier attempt and was torn down afterwards."
+          echo "::error::Use 'Re-run all jobs' to provision a fresh lab, or comment /test caas-netris on the pull request."
+          exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: ${{ inputs.test-infra-repository || job.workflow_repository }}
+          ref: ${{ inputs.test-infra-sha || inputs.test-infra-ref || ((inputs.test-infra-repository == '' || inputs.test-infra-repository == job.workflow_repository) && job.workflow_sha || '') }}
+          persist-credentials: false
+
+      - name: Prepare Netris diagnostic log directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p infra/netris/logs/lab
+          {
+            printf 'repository=%s\n' "${GITHUB_REPOSITORY}"
+            printf 'workflow=%s\n' "${GITHUB_WORKFLOW}"
+            printf 'run_id=%s\nrun_attempt=%s\n' "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}"
+            printf 'ref=%s\ncommit=%s\n' "${GITHUB_REF}" "$(git rev-parse HEAD)"
+            printf 'run_url=%s/%s/actions/runs/%s\n' "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${GITHUB_RUN_ID}"
+          } > infra/netris/logs/lab/run-metadata.txt
+
+      - name: Validate OSAC source inputs
+        shell: bash
+        env:
+          OSAC_REPO: ${{ inputs.osac-repo }}
+          OSAC_BRANCH: ${{ inputs.osac-branch }}
+        run: |
+          if [[ -n "$OSAC_REPO" ]] && [[ ! "$OSAC_REPO" =~ ^[A-Za-z0-9._/:@-]+$ ]]; then
+            echo "::error::OSAC_REPO contains characters outside a valid reference (letters, digits, and ._/:@- only): ${OSAC_REPO}"
+            exit 1
+          fi
+          for name in OSAC_BRANCH; do
+            value="${!name}"
+            if [[ -n "$value" ]]; then
+              if [[ ! "$value" =~ ^[A-Za-z0-9._/@-]+$ ]]; then
+                echo "::error::${name} contains characters outside a valid branch name (letters, digits, and ._/@- only): ${value}"
+                exit 1
+              fi
+              if ! git check-ref-format --branch "$value" >/dev/null 2>&1; then
+                echo "::error::${name} is not a valid git branch name: ${value}"
+                exit 1
+              fi
+            fi
+          done
+
+      - name: Build deployment overrides
+        id: extra-vars
+        shell: bash
+        env:
+          OSAC_REPO: ${{ inputs.osac-repo }}
+          OSAC_BRANCH: ${{ inputs.osac-branch }}
+          DEPLOY_SUITE: ${{ inputs.deploy-suite }}
+        run: |
+          case "${DEPLOY_SUITE}" in
+            caas) ;;
+            *) echo "::error::Unsupported Netris deployment scenario: ${DEPLOY_SUITE}"; exit 1 ;;
+          esac
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo dnf install -y jq
+          fi
+          EXTRA_VARS='{"dns_server":"8.8.8.8","bare_metal_services":true}'
+          declare -A OVERRIDES=(
+            [osac_repo]="$OSAC_REPO"
+            [osac_branch]="$OSAC_BRANCH"
+          )
+          for key in "${!OVERRIDES[@]}"; do
+            value="${OVERRIDES[$key]}"
+            if [ -n "$value" ]; then
+              EXTRA_VARS=$(echo "$EXTRA_VARS" | jq -c --arg k "$key" --arg v "$value" '. + {($k): $v}')
+              echo "Deployment override: ${key}=${value}"
+            fi
+          done
+          echo "json=${EXTRA_VARS}" >> "$GITHUB_OUTPUT"
+
+      - name: Stage secrets into place
+        shell: bash
+        env:
+          NETRIS_DIR: infra/netris
+        run: ./scripts/ec2-runner/stage-netris-secrets.sh
+
+      - name: Install grpcurl
+        uses: ./.github/actions/install-grpcurl
+
+      - name: Make grpcurl available to infrastructure prerequisites
+        shell: bash
+        run: |
+          grpcurl_path="$(command -v grpcurl)"
+          if [[ "$grpcurl_path" != /usr/local/bin/grpcurl ]]; then
+            sudo install --mode=0755 "$grpcurl_path" /usr/local/bin/grpcurl
+          fi
+          sudo /usr/local/bin/grpcurl --version
+
+      - name: Install prerequisites and cache images
+        shell: bash
+        timeout-minutes: 30
+        env:
+          DEPLOY_SUITE: ${{ inputs.deploy-suite }}
+          EXTRA_VARS: ${{ steps.extra-vars.outputs.json }}
+        run: make setup-infra INFRA=netris DEPLOY_SUITE="${DEPLOY_SUITE}" EXTRA_VARS="${EXTRA_VARS}"
+
+      - name: Add osac CLI to PATH
+        shell: bash
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Resolve osac CLI source revision
+        id: osac-source
+        shell: bash
+        run: |
+          source_dir="$HOME/.local/src/osac"
+          if [[ ! -d "${source_dir}/.git" ]]; then
+            echo "::error::OSAC CLI source checkout not found at ${source_dir}"
+            exit 1
+          fi
+          sha=$(git -C "${source_dir}" rev-parse HEAD)
+          echo "OSAC CLI source revision: ${sha}"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Start component image builds
+        shell: bash
+        env:
+          COMPONENTS_JSON_INPUT: ${{ inputs.components }}
+          OSAC_REPO: ${{ inputs.osac-repo || 'https://github.com/osac-project/osac.git' }}
+          OSAC_BRANCH: ${{ steps.osac-source.outputs.sha }}
+          COMPONENT_STATE_DIR: ${{ runner.temp }}/component-build
+        run: ./scripts/ec2-runner/build-components.sh start
+
+      - name: Deploy Netris lab
+        shell: bash
+        timeout-minutes: 45
+        env:
+          DEPLOY_SUITE: ${{ inputs.deploy-suite }}
+          EXTRA_VARS: ${{ steps.extra-vars.outputs.json }}
+        run: make deploy-infra INFRA=netris DEPLOY_SUITE="${DEPLOY_SUITE}" EXTRA_VARS="${EXTRA_VARS}"
+
+      - name: Deploy OCP from snapshot
+        shell: bash
+        timeout-minutes: 60
+        env:
+          DEPLOY_SUITE: ${{ inputs.deploy-suite }}
+          EXTRA_VARS: ${{ steps.extra-vars.outputs.json }}
+        run: make deploy-ocp INFRA=netris DEPLOY_SUITE="${DEPLOY_SUITE}" EXTRA_VARS="${EXTRA_VARS}"
+
+      # Built in the background since "Start component image builds".
+      - name: Load component images
+        id: components
+        timeout-minutes: 45
+        shell: bash
+        env:
+          KUBECONFIG: /root/.kube/config
+          COMPONENT_STATE_DIR: ${{ runner.temp }}/component-build
+        run: ./scripts/ec2-runner/build-components.sh load
+
+      - name: Stop component image builds
+        if: ${{ (failure() || cancelled()) && endsWith(needs.provision.outputs.runner-label, format('-{0}', github.run_attempt)) }}
+        continue-on-error: true
+        shell: bash
+        env:
+          COMPONENT_STATE_DIR: ${{ runner.temp }}/component-build
+        run: ./scripts/ec2-runner/build-components.sh abort
+
+      - name: Prepare OSAC checkout
+        id: prepare-osac
+        timeout-minutes: 90
+        shell: bash
+        env:
+          DEPLOY_SUITE: ${{ inputs.deploy-suite }}
+          EXTRA_VARS: ${{ steps.extra-vars.outputs.json }}
+          COMPONENT_OVERRIDES: ${{ steps.components.outputs.overrides || '{}' }}
+        run: |
+          MERGED=$(echo "${EXTRA_VARS}" | jq -c ". + ${COMPONENT_OVERRIDES}")
+          echo "extra-vars=${MERGED}" >> "$GITHUB_OUTPUT"
+          make -C infra/netris prep-osac DEPLOY_SUITE="${DEPLOY_SUITE}" EXTRA_VARS="${MERGED}"
+
+      - name: Prepare infrastructure Helm charts
+        uses: ./.github/actions/prepare-helm-infra
+        with:
+          installer-directory: /opt/osac/osac-installer
+
+      - name: Deploy OSAC
+        timeout-minutes: 90
+        shell: bash
+        env:
+          DEPLOY_SUITE: ${{ inputs.deploy-suite }}
+          EXTRA_VARS: ${{ steps.prepare-osac.outputs.extra-vars }}
+        run: |
+          make deploy-osac INFRA=netris DEPLOY_SUITE="${DEPLOY_SUITE}" EXTRA_VARS="${EXTRA_VARS}" OSAC_PREPARED=true
+
+      - name: Set up Netris test prerequisites
+        shell: bash
+        timeout-minutes: 60
+        env:
+          DEPLOY_SUITE: ${{ inputs.deploy-suite }}
+          EXTRA_VARS: ${{ steps.extra-vars.outputs.json }}
+        run: make setup-suite INFRA=netris DEPLOY_SUITE="${DEPLOY_SUITE}" EXTRA_VARS="${EXTRA_VARS}"
+
+      - name: Run Netris E2E tests
+        id: test
+        timeout-minutes: 120
+        shell: bash
+        env:
+          DEPLOY_SUITE: ${{ inputs.deploy-suite }}
+        run: |
+          export OSAC_CLUSTER_TEMPLATE=osac.templates.ocp_small
+          export OSAC_EXTERNAL_IP_POOL=netris-lab-public
+          export OSAC_SSH_PUBLIC_KEY_PATH=/root/.ssh/id_rsa.pub
+          make run-tests INFRA=netris DEPLOY_SUITE="${DEPLOY_SUITE}" TEST_SUITE=caas_networking
+
+      - name: Gather infra diagnostics
+        if: always() && endsWith(needs.provision.outputs.runner-label, format('-{0}', github.run_attempt))
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+        run: make gather-infra INFRA=netris
+
+      - name: Gather management cluster diagnostics
+        if: always() && endsWith(needs.provision.outputs.runner-label, format('-{0}', github.run_attempt))
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+        run: make -C infra/netris gather-mgmt-cluster
+
+      - name: Gather Netris diagnostics
+        if: always() && endsWith(needs.provision.outputs.runner-label, format('-{0}', github.run_attempt))
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          DEPLOY_SUITE: ${{ inputs.deploy-suite }}
+        run: make gather-suite INFRA=netris DEPLOY_SUITE="${DEPLOY_SUITE}"
+
+      - name: Select kubeconfig for artifact collection
+        id: artifact-kubeconfig
+        if: always() && endsWith(needs.provision.outputs.runner-label, format('-{0}', github.run_attempt))
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact_kubeconfig="${RUNNER_TEMP}/netris-artifact-kubeconfig"
+          if [[ -s /root/.kube/config ]] && install -m 600 /root/.kube/config "$artifact_kubeconfig"; then
+            echo "path=${artifact_kubeconfig}" >> "$GITHUB_OUTPUT"
+          else
+            umask 077
+            placeholder="${RUNNER_TEMP}/netris-empty-kubeconfig"
+            : > "$placeholder"
+            echo "path=${placeholder}" >> "$GITHUB_OUTPUT"
+            mkdir -p "$RUNNER_TEMP/osac-artifacts/mgmt-cluster"
+            cat > "$RUNNER_TEMP/osac-artifacts/mgmt-cluster/cluster-collection-status.txt" <<'EOF'
+          status=skipped
+          reason=management kubeconfig was not created
+          staged_lab_diagnostics=will be redacted and uploaded
+          EOF
+          fi
+
+      - name: Gather and redact Netris artifacts
+        if: always() && endsWith(needs.provision.outputs.runner-label, format('-{0}', github.run_attempt))
+        uses: ./.github/actions/gather-artifacts
+        with:
+          namespace: osac-e2e-ci
+          kubeconfig-path: ${{ steps.artifact-kubeconfig.outputs.path }}
+          artifact-name: ${{ inputs.deploy-suite }}-netris-artifacts
+
+      - name: Gather EC2 runner artifacts
+        if: always() && endsWith(needs.provision.outputs.runner-label, format('-{0}', github.run_attempt))
+        uses: ./.github/actions/gather-ec2-runner-artifacts
+        with:
+          artifact-name: caas-netris-ec2-runner-logs
+
+  teardown:
+    needs: [provision, push-secrets, e2e]
+    if: always()
+    uses: ./.github/workflows/ec2-runner-teardown.yml
+    permissions:
+      contents: read
+    with:
+      run-key: caas-netris  # the same as provision
+      instance-id: ${{ needs.provision.outputs.instance-id }}
+      runner-id: ${{ needs.provision.outputs.runner-id }}
+      orchestrator-runner-label: ${{ inputs.orchestrator-runner-label }}
+      aws-region: ${{ needs.provision.outputs.region || inputs.aws-region }}
+
+  summarize:
+    needs: [authorize, provision, push-secrets, e2e, teardown]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      result: ${{ steps.result.outputs.result }}
+    steps:
+      - name: Calculate overall result
+        id: result
+        env:
+          AUTHORIZE_RESULT: ${{ needs.authorize.result }}
+          PROVISION_RESULT: ${{ needs.provision.result }}
+          PUSH_SECRETS_RESULT: ${{ needs.push-secrets.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+          TEARDOWN_RESULT: ${{ needs.teardown.result }}
+        run: |
+          if [[ "${AUTHORIZE_RESULT}" == "success" && "${PROVISION_RESULT}" == "success" && "${PUSH_SECRETS_RESULT}" == "success" && "${E2E_RESULT}" == "success" && "${TEARDOWN_RESULT}" == "success" ]]; then
+            echo "result=PASSED" >> "${GITHUB_OUTPUT}"
+          else
+            echo "result=FAILED" >> "${GITHUB_OUTPUT}"
+          fi
+
+  notify:
+    # Same shape as the VMaaS Netris suite: a run that fails before the suite
+    # (a Vault fetch, or no EC2 capacity in provision) never reaches the e2e
+    # job, so the alert cannot live there. It also cannot read the Slack
+    # credentials from push-secrets' outputs -- vault-action masks every value
+    # it fetches and GitHub drops a masked value from a job output -- so this
+    # job authenticates to Vault itself, on the orchestrator runner.
+    needs: [authorize, provision, push-secrets, e2e, teardown]
+    if: >-
+      always()
+      && inputs.notify-on-failure
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ${{ inputs.orchestrator-runner-label }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      - name: Validate and bootstrap
+        id: setup
+        uses: ./.github/actions/validate-and-bootstrap
+        with:
+          test-suite: ec2-runner
+          run-id: ${{ github.run_id }}
+
+      - name: Fetch Slack credentials from Vault
+        id: secrets
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4
+        with:
+          url: http://127.0.0.1:8200
+          method: approle
+          roleId: ${{ steps.setup.outputs.role-id }}
+          secretId: ${{ steps.setup.outputs.secret-id }}
+          exportEnv: false
+          secrets: |
+            secret/data/osac/e2e/slack-webhook-url url | SLACK_WEBHOOK_URL ;
+            secret/data/osac/monitoring/slack-bot bot_token | SLACK_BOT_TOKEN ;
+            secret/data/osac/monitoring/slack-bot channel_id | SLACK_CHANNEL_ID
+
+      # The action puts failed-step in the Slack header, which Slack caps at 150
+      # characters, so it has to stay short: the names of the jobs that did not
+      # succeed, not their five results.
+      - name: Summarize what did not succeed
+        id: failed
+        run: |
+          failed=""
+          for result in \
+            "authorize:${{ needs.authorize.result }}" \
+            "provision:${{ needs.provision.result }}" \
+            "push-secrets:${{ needs.push-secrets.result }}" \
+            "e2e:${{ needs.e2e.result }}" \
+            "teardown:${{ needs.teardown.result }}"; do
+            name="${result%%:*}"
+            [ "${result##*:}" = "success" ] || failed="${failed:+$failed, }${name}"
+          done
+          echo "jobs=${failed:-the run}" >> "$GITHUB_OUTPUT"
+          echo "Did not succeed: ${failed:-none}"
+
+      # Same bot token and channel as the other full-install suites; the webhook
+      # is the fallback when chat.postMessage is unavailable. Only the scheduled
+      # callers set notify-on-failure, so a pull-request run does not page anyone.
+      - name: Notify Slack
+        continue-on-error: true  # a Slack hiccup must not hide the run's own failure
+        uses: ./.github/actions/notify-slack
+        with:
+          status: ${{ contains(needs.*.result, 'failure') && 'failure' || 'warning' }}
+          workflow-name: "E2E CaaS Netris Full Install"
+          slack-bot-token: ${{ steps.secrets.outputs.SLACK_BOT_TOKEN }}
+          slack-channel-id: ${{ steps.secrets.outputs.SLACK_CHANNEL_ID }}
+          slack-webhook-url: ${{ steps.secrets.outputs.SLACK_WEBHOOK_URL }}
+          workflow-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          branch-name: ${{ github.ref_name }}
+          commit-sha: ${{ github.sha }}
+          failed-step: ${{ steps.failed.outputs.jobs }}
